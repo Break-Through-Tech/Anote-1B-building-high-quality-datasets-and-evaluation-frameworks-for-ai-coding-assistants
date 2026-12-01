@@ -109,49 +109,102 @@ You are an expert Python programmer. Fix the bug in the function below.
 \section{Evaluation}
 \label{sec:evaluation}
 
-\todo{Dataset(s), models, and how we measure performance.}
+We evaluated system-prompt search on the 164 Python repair tasks in
+HumanEvalFix~\cite{muennighoff2024octopack}. The solver received the function
+specification and buggy implementation. We scored one greedy completion
+per task against hidden assertions, with a 1,024-token output cap.
+Qwen2.5-Coder-7B generated prompts for Qwen2.5-Coder-1.5B-Instruct and
+DeepSeek-Coder-1.3B-Instruct in separate searches. We evaluated transfer
+to DeepSeek and Qwen2.5-Coder-3B-Instruct.
 
-\subsection{Metric 1}
-\label{sec:eval-metric1}
-\todo{e.g.\ functional correctness, Pass@1~\cite{chen2021codex}:}
+\paragraph{Protocol.}
+Each random split allocated 40 tasks to search, 30 to validation, and
+94 to test. Starting from four handwritten seeds, each search ran for
+eight generations. Each generation proposed four prompts and retained
+the four highest-scoring distinct prompts among parents and proposals.
+The mixed search sampled each proposal's operator uniformly from
+rewrite, first-order mutation, the estimation of distribution algorithm
+(EDA), and zero-order hyper-mutation. Rewrite-only used the same proposal budget.
+We selected the best prompt on validation from the final population
+and original seeds. The baseline was the best seed on the same
+validation tasks. We scored both selections on the held-out test set.
+
+\paragraph{Scoring.}
+Let \(F_i\) and \(P_i\) denote the assertions that failed and passed on
+the original function, and \(A_i(p)\) the assertions that pass after
+repair under prompt \(p\). For \(F_i\ne\varnothing\), the item score is
 \begin{equation}
-  \text{pass@}k = \mathbb{E}\left[1 - \frac{\binom{n-c}{k}}{\binom{n}{k}}\right]
-  \label{eq:passk}
+  r_i(p) = \mathbf{1}\{P_i\subseteq A_i(p)\}
+           \frac{|F_i\cap A_i(p)|}{|F_i|}.
+  \label{eq:repair-score}
 \end{equation}
+An edit that broke a previously passing assertion received zero, as did
+tasks with missing results or \(F_i=\varnothing\). We averaged \(r_i(p)\)
+across tasks and measured strict repair rate as the fraction with \(r_i(p)=1\).
+The fitness ablation used the fraction of all assertions passing during
+search. Equation~\ref{eq:repair-score} remained the primary metric for
+validation and test.
 
-\subsection{Metric 2}
-\label{sec:eval-metric2}
-\todo{e.g.\ structural similarity such as CodeBLEU~\cite{ren2020codebleu}.}
+\paragraph{Inference.}
+We computed mean test-score differences across 32 matched splits and
+estimated 95\% confidence intervals with 10,000 bootstrap resamples of
+the paired differences. The planned tests used exact two-sided sign-flip
+tests with Holm correction within each comparison family. The intervals
+describe uncertainty within the benchmark task pool.
 
 % =====================================================================
 \section{Results}
 \label{sec:results}
 
-\todo{Main findings. Refer to the figure and table:
-Figure~\ref{fig:results} and Table~\ref{tab:results}.}
+Mixed search achieved the highest mean repair score on both models.
+Rewrite-only stayed within one point of the handwritten baseline
+(Table~\ref{tab:results}). Repair scores give partial credit for fixing
+failing tests while preserving tests that already passed.
 
-\begin{figure}[ht]
+\begin{table}[!htbp]
   \centering
-  % \includegraphics[width=0.8\linewidth]{results.pdf}
-  \fbox{\parbox[c][5cm][c]{0.8\linewidth}{\centering Results plot placeholder}}
-  \caption{\todo{Aggregate results across methods.}}
-  \label{fig:results}
-\end{figure}
-
-\begin{table}[ht]
-  \centering
-  \caption{\todo{Aggregate results (mean $\pm$ standard deviation).}}
+  \small
+  \caption{Mean held-out repair scores out of 100.}
   \label{tab:results}
-  \begin{tabular}{lccc}
+  \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
     \toprule
-    Method     & Metric 1        & Metric 2        & Metric 3        \\
+    Solver & Handwritten prompt & Rewrite-only search & Mixed search \\
     \midrule
-    Baseline   & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 \\
-    Method A   & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 \\
-    Method B   & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 \\
+    Qwen 1.5B & 51.32 & 51.91 & \textbf{54.79} \\
+    DeepSeek 1.3B & 42.44 & 41.67 & \textbf{48.57} \\
     \bottomrule
-  \end{tabular}
+  \end{tabular*}
 \end{table}
+
+Compared with handwritten prompt selection, mixed search gained
+3.5 points on Qwen and 6.1 on DeepSeek. The corresponding
+95\% confidence intervals were 2.1 to 5.0 and 4.7 to 7.6 points.
+The share of tasks that passed every test rose by 3.6 percentage points
+on Qwen and 5.1 on DeepSeek.
+
+On Qwen, mixed search gained 2.5 points over giving the solver the
+repair task without a system prompt. We also compared with handwritten
+prompts chosen after seeing the test scores. Mixed search scored 0.3 points below the best fixed
+handwritten prompt on Qwen. On DeepSeek, it scored 4.9 points above
+the best handwritten prompt on each test split.
+
+\paragraph{Operator comparison.}
+On Qwen 1.5B, EDA, which proposes candidates from the full prompt
+population, gained 3.2 points over rewrite-only. Zero-order hyper-mutation,
+which generates a new editing instruction before revising a prompt,
+gained 2.7 points. Each scored within half a point of the full mix.
+First-order mutation and crossover showed no clear gains over rewriting.
+Crossover produced an exact copy of a parent in 38\% of proposals.
+Using the overall test pass rate to rank prompts during search also had
+no clear effect on the final repair scores.
+
+\paragraph{Transfer.}
+Prompts transferred from Qwen 1.5B improved on the task alone by 6.1 points
+on Qwen 3B and 6.3 on DeepSeek. Against the transferred handwritten prompt,
+the gains were 0.2 and 1.1 points, respectively. These figures average
+the mixed, EDA, and zero-order hyper-mutation searches. On DeepSeek,
+running mixed search for that model scored 6.2 points higher than reusing
+Qwen's mixed-search prompts.
 
 % =====================================================================
 \section{Impact}
@@ -181,6 +234,12 @@ M.~Chen et~al.
 S.~Ren et~al.
 \newblock CodeBLEU: a method for automatic evaluation of code synthesis.
 \newblock \emph{arXiv preprint arXiv:2009.10297}, 2020.
+
+\bibitem{muennighoff2024octopack}
+N.~Muennighoff et~al.
+\newblock OctoPack: Instruction tuning code large language models.
+\newblock In \emph{International Conference on Learning Representations}, 2024.
+\newblock \href{https://arxiv.org/abs/2308.07124}{arXiv:2308.07124}.
 
 \end{thebibliography}
 
