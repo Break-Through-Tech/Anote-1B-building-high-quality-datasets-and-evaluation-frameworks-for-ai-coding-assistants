@@ -210,14 +210,54 @@ Qwen's mixed-search prompts.
 \section{Impact}
 \label{sec:impact}
 
-\todo{Who benefits and how: e.g.\ what this means for Anote's coding
-assistant and for developers using it.}
+Small coding models are appealing for teams that need models that are cheaper and faster to run.
+Teams can run them on their own hardware, which is useful for privacy reasons. 
+However, these models are also very sensitive to the wording of the system prompt. 
+On Qwen 1.5B, our four handwritten prompts differed by almost 4 points
+on the test set, and two of them even scored lower than giving the model
+no system prompt at all. The best handwritten prompt changed from model 
+to model, which makes choosing a prompt by hand unreliable. Our results 
+show that changing the system prompt is a simple way to improve these models. 
+It does not require retraining the model or accessing its weights, and once
+a good prompt is found there is no extra cost to use it on every query.
+Each search took roughly 20 to 47 minutes on the 1.5B model, which is a 
+one-time cost. \\\\In practice, coding assistants, like Anote's, can be improved by measuring
+prompts instead of choosing them by hand, and the approach works with whatever
+model the assistant already uses. Since prompts found for one model
+did not carry over well to others, whenever the assistant switches 
+to a new model, the search should be run again instead of reusing 
+an old prompt. Our results also highlight which parts of the search matter. 
+Asking a model to keep rewriting a prompt did not help, while operators that 
+bring new instructions into the population, such as EDA and zero-order
+hyper-mutation, produced nearly all of the gains.\\\\For developers, the main benefit is more bugs being fixed
+correctly. Mixed search raised the share of tasks where every test
+passed by 3.6 percentage points on Qwen 1.5B and 5.1 on DeepSeek 1.3B.
+Our repair score also gives no credit to a fix that breaks code that
+already worked, so the prompts we selected were rewarded for fixing bugs
+without causing new ones. Developers get these gains without changing
+anything about how they use an assistant, since the improvement lives
+entirely in the prompt.
 
 % =====================================================================
 \section{Conclusion and Next Steps}
 \label{sec:conclusion}
 
-\todo{Summarize the findings in a few sentences, then list next steps.}
+We aimed to see whether evolutionary search could find system prompts that help
+small models repair code. Simply asking a model to continuously rewrite a prompt was
+not enough, as rewrite-only search stayed within one point of the handwritten baseline.
+However, mixed search using different mutation operators improved test scores on
+HumanEvalFix by 3.5 points on Qwen2.5-Coder-1.5B and by 6.1 points on DeepSeek-Coder-1.3B. 
+The gains came from operators that bring new content into the prompt
+population, not from reusing and rearranging existing text. We found that evolved prompts were
+specific to the model they were evolved on, so the search should be repeated for each model separately.\\\\Our study has clear limits. We used a single dataset, two small solver models, and one
+prompt-writing model. With
+32 splits, we can detect gains of about 2.5 points or larger, so smaller
+effects may have been missed. With additional time, some next steps are:
+\begin{itemize}
+  \item testing stronger or different prompt-writing models;
+  \item running more splits to detect smaller improvements;
+  \item designing and building feedback loops that learn from failures without overfitting to specific failures.
+\end{itemize}
 
 % =====================================================================
 % References. Numbered, in order of first citation. Add entries as needed.
