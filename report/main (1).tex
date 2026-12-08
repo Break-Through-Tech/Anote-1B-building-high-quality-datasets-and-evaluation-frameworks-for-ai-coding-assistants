@@ -1,0 +1,587 @@
+% =====================================================================
+% Report template: Break Through Tech AI Studio x Anote (Fall 2026)
+% Section layout follows Setty et al., "Improving Retrieval for RAG based
+% Question Answering Models on Financial Documents" (arXiv:2404.07221):
+%   Abstract / 1 Introduction / 2 Techniques / 3 Evaluation / 4 Results /
+%   5 Impact / 6 Conclusion and Next Steps / References
+% Subsection titles are placeholders: rename them to fit our project.
+% Build:  pdflatex main.tex  (run twice so references resolve)
+% =====================================================================
+\documentclass[11pt]{article}
+
+% ---- Packages ----
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+
+% Red placeholder text; search for "TODO" to find what is left to write
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+% For prompts and code snippets
+\lstset{basicstyle=\ttfamily\small, breaklines=true, frame=single,
+        columns=fullflexible}
+
+% ---- Title block ----
+\title{Can Evolution Find Better Prompts for Code Repair?}
+\author{
+  Luke Wang \and Brandon Romero \and Sabad Modi \and Sophia Zhang \and
+  Angela Liu \and Natan Vidra
+}
+\date{}   % leave empty for no date, or \today
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+Small open coding models are cheap to run and can stay on a team's own
+hardware, but their accuracy depends on the wording of the system prompt,
+which is usually written by hand. We ask whether evolutionary search can find
+system prompts that help small models repair buggy code. We evolved prompts
+for Qwen2.5-Coder-1.5B-Instruct and DeepSeek-Coder-1.3B-Instruct on
+HumanEvalFix, with Qwen2.5-Coder-7B writing new candidate prompts. Each prompt
+was scored with a repair score that gives partial credit for fixing failing
+tests and no credit to an edit that breaks a test that already passed. Across
+32 random splits, we selected prompts on validation tasks and scored them on
+held-out test tasks. A search that only asked the model to rewrite the prompt
+stayed within one point of the handwritten prompt chosen on the same
+validation tasks. A search that mixed rewriting with three operators adapted
+from Promptbreeder raised the mean repair score by 3.5 points on Qwen (95\%
+CI 2.1 to 5.0) and 6.1 points on DeepSeek (95\% CI 4.7 to 7.6), and raised
+the share of fully repaired tasks by 3.6 and 5.1 percentage points. Most of
+the gain came from operators that add new content to the prompt population.
+Prompts evolved for one model transferred poorly to others, so the search
+should be repeated for each model. Because the method changes only the
+prompt, it needs no access to model weights and adds no cost at inference
+time.
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Large language models now write, explain, and fix code inside everyday
+development tools. The largest hosted models are accurate, but they are
+costly to call and require sending source code to an outside provider. Small
+open models such as Qwen2.5-Coder~\cite{hui2024qwen25coder} and
+DeepSeek-Coder~\cite{guo2024deepseekcoder} are cheaper and faster, and teams
+can run them on their own hardware. Their accuracy, however, depends heavily
+on how they are instructed. On Qwen2.5-Coder-1.5B, our four handwritten
+system prompts differed by almost 4 points on held-out repair tasks, and two
+of them scored below giving the model no system prompt at all
+(Section~\ref{sec:impact}). The best handwritten prompt also changed from
+one model to the next. Choosing a prompt by hand is therefore guesswork.
+
+We study whether evolutionary search can replace that guesswork for code
+repair. A larger model proposes new system prompts, the small model uses each
+one to repair buggy functions, and hidden unit tests score the repairs
+(Figure~\ref{fig:pipeline}). The project began on Terminal-Bench, a benchmark
+of end-to-end tasks in sandboxed terminal environments. We then moved to
+HumanEvalFix~\cite{muennighoff2024octopack}, whose 164 short repair tasks
+each come with unit tests, so a single search can score hundreds of
+candidate prompts. Our contributions are:
+\begin{itemize}
+  \item a repair-aware evaluation harness for HumanEvalFix that runs each
+        assertion separately in a sandbox and gives no credit to repairs
+        that break tests the original code passed;
+  \item an evolutionary prompt-search framework with interchangeable
+        mutation operators, including a plain rewrite and operators adapted
+        from Promptbreeder~\cite{fernando2024promptbreeder} and
+        GEPA~\cite{agrawal2026gepa};
+  \item a paired study over 32 random splits, with its tests planned before
+        the runs, showing that mixed-operator search beats handwritten prompt
+        selection on two small solvers and that operators which bring new
+        content into the population produce most of the gain;
+  \item a transfer analysis showing that evolved prompts are largely
+        specific to the model they were evolved for.
+\end{itemize}
+
+\subsection{Code Generation and Repair with Language Models}
+\label{sec:intro-bg1}
+
+HumanEval~\cite{chen2021codex} established the standard way to evaluate code
+models: the model writes a function from its docstring, and hidden unit tests
+check whether it works. Text-matching metrics such as
+CodeBLEU~\cite{ren2020codebleu} instead compare generated code with a
+reference solution, without checking that the code runs correctly. Repair
+is a different problem from generation. The model receives code that is
+mostly correct and has to change only what is wrong.
+HumanEvalFix~\cite{muennighoff2024octopack} turns each of HumanEval's 164
+Python problems into a repair task by inserting a human-written bug and
+keeping the original tests. Since many of a task's tests already pass on the
+buggy code, a repair can fix the failing tests and still break the ones that
+passed.
+
+\subsection{Automatic Prompt Optimization}
+\label{sec:intro-bg2}
+
+Several methods use a language model to search for better prompts. APE
+generates candidate instructions with a model and keeps the one with the
+best score~\cite{zhou2023ape}. OPRO shows an optimizer model earlier prompts
+together with their scores and asks it for a better
+one~\cite{yang2024opro}. EvoPrompt uses a model as the crossover and
+mutation operators of an evolutionary algorithm~\cite{guo2024evoprompt}.
+Promptbreeder evolves a population of task prompts with a range of mutation
+operators, and it also evolves the mutation prompts that direct those
+edits~\cite{fernando2024promptbreeder}. GEPA has a model reflect in natural
+language on a system's attempts, diagnose what went wrong, and propose an
+improved prompt~\cite{agrawal2026gepa}.
+
+% Overview of the pipeline
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}[
+      node distance=9mm and 7mm,
+      box/.style={draw, rounded corners=2pt, align=center,
+                  font=\footnotesize, minimum height=11mm,
+                  text width=27mm, fill=gray!6},
+      final/.style={box, fill=blue!6},
+      arr/.style={-{Stealth[length=2mm]}, thick}]
+    \node[box] (seeds) {4 handwritten\\seed prompts};
+    \node[box, right=of seeds] (pop) {Population\\($\mu=4$ prompts)};
+    \node[box, right=of pop] (mut) {Mutator (7B) writes\\$\lambda=4$ children};
+    \node[box, right=of mut] (solve) {Solver (1.3B/1.5B)\\repairs 40 train tasks};
+    \node[box, below=of solve] (sand) {Sandbox runs\\each assertion};
+    \node[box, left=of sand] (score) {Repair score\\(Eq.~\ref{eq:repair-score})};
+    \node[box, left=of score] (sel) {Keep best 4 of\\parents + children};
+    \node[final, below=of sel] (val) {Pick best on\\30 validation tasks};
+    \node[final, right=of val] (test) {Score once on\\94 test tasks};
+    \draw[arr] (seeds) -- (pop);
+    \draw[arr] (pop) -- (mut);
+    \draw[arr] (mut) -- (solve);
+    \draw[arr] (solve) -- (sand);
+    \draw[arr] (sand) -- (score);
+    \draw[arr] (score) -- (sel);
+    \draw[arr] (sel) -- node[left, font=\scriptsize, align=right]
+      {next\\generation} (pop);
+    \draw[arr] (sel) -- node[left, font=\scriptsize, align=right]
+      {after 8\\generations} (val);
+    \draw[arr] (val) -- (test);
+  \end{tikzpicture}
+  \caption{Overview of the search. A 7B mutator proposes new system prompts,
+  the small solver uses each one to repair training tasks, and the repair
+  score decides which prompts survive. After the last generation, the final
+  population and the seeds are compared on validation tasks, and the winner
+  is scored once on the held-out test tasks.}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Limitations of Current Approaches}
+\label{sec:intro-limits}
+
+Most of this prompt-optimization work targets reasoning and language tasks
+with large models. Promptbreeder reported results on arithmetic and
+commonsense reasoning~\cite{fernando2024promptbreeder}, and OPRO on GSM8K
+and Big-Bench Hard~\cite{yang2024opro}. It is less clear whether the same
+methods help small code models repair code. Repair also needs its own
+fitness measure. If a prompt is scored by the fraction of all tests that
+pass, returning the buggy code unchanged already earns most of the credit,
+and an edit that fixes one test while breaking another goes unnoticed.
+Finally, these methods combine many operators at once, so it is hard to tell
+which operators produce the gains, and a gain measured on one split of the
+data can come from a lucky choice of tasks. We address these gaps with a
+repair-aware score, separate searches for each operator, and paired
+comparisons over 32 random splits.
+
+% =====================================================================
+\section{Techniques}
+\label{sec:techniques}
+
+Our system uses two models (Figure~\ref{fig:pipeline}). The \emph{solver} is
+the small coding model whose system prompt we optimize. It receives each
+task and returns a repaired function. The \emph{mutator},
+Qwen2.5-Coder-7B served through Ollama, writes new candidate prompts. This
+section describes how a prompt is scored (Section~\ref{sec:tech1}), the
+search loop (Section~\ref{sec:tech2}), and the operators that create new
+prompts (Section~\ref{sec:tech3}).
+
+\subsection{Scoring a Prompt on Repair Tasks}
+\label{sec:tech1}
+
+Each HumanEvalFix task contains a natural-language instruction, a buggy
+function, and a test function \texttt{check()}. The solver receives the
+candidate prompt as its system message. Its user message holds the
+instruction, the buggy code, and a request to return only the corrected
+function. The solver never sees the tests. We extract the function from the
+reply, removing any Markdown fence, and add back the imports from the
+original function declaration, because small models often drop lines such
+as \texttt{from typing import List}.
+
+We split \texttt{check()} into separate test cases by parsing it and taking
+each top-level statement that contains an assertion, with any setup lines
+attached to the assertion that follows them. Each test runs in a
+\texttt{python:3.12-slim} Docker container without network access, with a
+limit of 3 seconds per assertion and 10 seconds per task. Running assertions
+separately shows which tests a repair fixed and which it broke, instead of a
+single pass or fail. We run the buggy function once to find the tests it
+fails, \(F_i\), and the tests it already passes, \(P_i\).
+
+A prompt's fitness is its mean item score over the training tasks. Our main
+signal is the repair score in Equation~\ref{eq:repair-score}
+(Section~\ref{sec:evaluation}): an item earns the share of \(F_i\) that now
+passes, and zero if any test in \(P_i\) fails. We compared it with a
+\emph{naive} signal, the fraction of all assertions that pass, under which
+the unchanged buggy code already scores well. The code also supports a
+\emph{binary} signal that gives credit only when every test passes.
+Validation and test scores always use the repair score, so searches run with
+different fitness signals remain comparable.
+
+The solver runs on a vLLM server with greedy decoding and a 1,024-token
+reply limit. Batch-invariant mode makes each reply independent of whatever
+else is in the batch, so many searches can share one server without
+changing each other's results. Solver replies and sandbox results are cached
+by request, so each seed prompt is solved and tested only once per task.
+The mutator samples at temperature 0.8, with a seed for every call drawn
+from the run's random seed.
+
+\subsection{Evolutionary Search}
+\label{sec:tech2}
+
+We search with a \((\mu+\lambda)\) evolutionary algorithm. The initial
+population is the four handwritten seed prompts in
+Listing~\ref{lst:prompt}. In each generation, the algorithm picks a parent
+uniformly at random from the population and asks the mutator for a child,
+until it has \(\lambda\) children. A child falls back to its parent if it is
+empty, longer than 2,000 characters, or contains a code block. A code block
+means that the mutator solved a coding task instead of writing a prompt. We
+score each new child on the training tasks and never rescore a prompt seen
+before. The \(\mu\) best distinct prompts among parents and children survive,
+with ties broken at random. In the main configuration, every child comes
+from mutating one parent. In the crossover configuration, a child is
+instead formed by combining two parents (Section~\ref{sec:tech3}).
+
+The prompt with the best training score often fits those particular tasks
+rather than the repair problem in general. After the last generation, we
+therefore score the final population and the four seeds on separate
+validation tasks and keep the best one. If a seed wins, the search found
+nothing better, and the selected prompt is the handwritten baseline.
+
+\begin{lstlisting}[caption={The four handwritten seed prompts that start every search.},label={lst:prompt}]
+1. You are an expert level software engineer. Solve the coding task
+   carefully, following all directions.
+2. You are a coding assistant. Make sure you thoroughly analyze the
+   question before solving.
+3. You are an experienced programmer. Make the least amount of changes to
+   produce a more efficient solution, while preserving functionality.
+4. You are a meticulous software engineer. Consider edge cases, and make
+   sure your solution is correct.
+\end{lstlisting}
+
+\subsection{Operators for Creating New Prompts}
+\label{sec:tech3}
+
+An operator is a template that asks the mutator for a new prompt. We
+implemented the six operators in Table~\ref{tab:operators}. Where
+Promptbreeder or GEPA give their template wording, we use it word for word,
+plus one line asking for only the new prompt. The Promptbreeder and GEPA
+operators also give the mutator a fixed system message telling it to write
+prompts for a coding assistant and never to solve a task itself. Without it,
+the 7B mutator often answered the template as if it were the coding
+assistant. Before scoring, we strip labels such as
+``INSTRUCTION MUTANT:'' and list numbers that the mutator adds.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \caption{Operators for creating new prompts.}
+  \label{tab:operators}
+  \begin{tabular}{@{}llp{0.55\linewidth}@{}}
+    \toprule
+    Operator & Source & What the mutator receives \\
+    \midrule
+    Rewrite & Ours & The parent, with a request to make exactly one change \\
+    First-order & Promptbreeder & The parent and a mutation prompt to apply to it \\
+    EDA & Promptbreeder & The population's distinct prompts, to continue as a list \\
+    Zero-order hyper & Promptbreeder & The task description and a thinking
+      style, to write a new mutation prompt, which it then applies to the parent \\
+    Crossover & Ours & Two parents, to combine into one child \\
+    Reflective & GEPA & The parent and three of its attempts with test feedback \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Rewrite.}
+The mutator receives the parent and is asked to make exactly one change that
+will improve the assistant's performance while preserving its purpose. It
+sees no scores or failures. Rewrite-only search tests whether repeatedly
+asking a model to improve a prompt is enough.
+
+\paragraph{First-order mutation.}
+Following Promptbreeder, each prompt is paired with a \emph{mutation
+prompt}, an instruction for how to change it. Mutation prompts are drawn
+from 13 listed in Promptbreeder's appendix, such as ``Rephrase the
+instruction without using any of the same words.'' The mutator applies the
+parent's mutation prompt to the parent, and the child inherits that
+mutation prompt.
+
+\paragraph{Estimation of distribution (EDA).}
+The mutator receives the population's prompts as a numbered list in random
+order, without scores, and is asked to continue the list with one new
+prompt. We first remove near-duplicates with a character-level similarity
+above 0.95, in place of Promptbreeder's embedding-based filter. EDA draws on
+the whole population rather than a single parent.
+
+\paragraph{Zero-order hyper-mutation.}
+The mutator first writes a new mutation prompt from the task description and
+a thinking style drawn from 16 listed by Promptbreeder, such as
+``Let's think step by step.'' It then applies that mutation prompt to the
+parent, and the child keeps the new mutation prompt. This brings
+instructions into the search that are not already in the population.
+
+\paragraph{Crossover.}
+The mutator receives two parents and is asked to combine their information
+into one child that keeps their original intent. Using a language model
+as the crossover operator follows EvoPrompt~\cite{guo2024evoprompt}, but
+the template is our own.
+
+\paragraph{Reflective mutation.}
+Following GEPA, the mutator receives the parent and three of its training
+attempts. Each attempt includes the task input, the solver's reply, and
+feedback saying how many tests failed. The mutator is then asked, with
+GEPA's reflection template, to write a better instruction. HumanEvalFix
+assertions contain the expected outputs, so showing the failing assertions
+could leak test answers into the prompt. We therefore ran reflective
+mutation both with the failing assertions hidden, reporting only their
+number, and with them shown, and we counted how often a selected prompt
+named a training or test problem.
+
+\paragraph{Mixed search.}
+In mixed search, each child's operator is drawn uniformly from rewrite,
+first-order mutation, EDA, and zero-order hyper-mutation, as Promptbreeder
+also samples an operator for each child. To see which operators produce the
+gains, we also ran searches that used EDA, first-order mutation, or
+zero-order hyper-mutation alone, with the same proposal budget.
+
+% =====================================================================
+\section{Evaluation}
+\label{sec:evaluation}
+
+We evaluated system-prompt search on the 164 Python repair tasks in
+HumanEvalFix~\cite{muennighoff2024octopack}. The solver received the function
+specification and buggy implementation. We scored one greedy completion
+per task against hidden assertions, with a 1,024-token output cap.
+Qwen2.5-Coder-7B generated prompts for Qwen2.5-Coder-1.5B-Instruct and
+DeepSeek-Coder-1.3B-Instruct in separate searches. We evaluated transfer
+to DeepSeek and Qwen2.5-Coder-3B-Instruct.
+
+\paragraph{Protocol.}
+Each random split allocated 40 tasks to search, 30 to validation, and
+94 to test. Starting from four handwritten seeds, each search ran for
+eight generations. Each generation proposed four prompts and retained
+the four highest-scoring distinct prompts among parents and proposals.
+The mixed search sampled each proposal's operator uniformly from
+rewrite, first-order mutation, the estimation of distribution algorithm
+(EDA), and zero-order hyper-mutation. Rewrite-only used the same proposal budget.
+We selected the best prompt on validation from the final population
+and original seeds. The baseline was the best seed on the same
+validation tasks. We scored both selections on the held-out test set.
+
+\paragraph{Scoring.}
+Let \(F_i\) and \(P_i\) denote the assertions that failed and passed on
+the original function, and \(A_i(p)\) the assertions that pass after
+repair under prompt \(p\). For \(F_i\ne\varnothing\), the item score is
+\begin{equation}
+  r_i(p) = \mathbf{1}\{P_i\subseteq A_i(p)\}
+           \frac{|F_i\cap A_i(p)|}{|F_i|}.
+  \label{eq:repair-score}
+\end{equation}
+An edit that broke a previously passing assertion received zero, as did
+tasks with missing results or \(F_i=\varnothing\). We averaged \(r_i(p)\)
+across tasks and measured strict repair rate as the fraction with \(r_i(p)=1\).
+The fitness ablation used the fraction of all assertions passing during
+search. Equation~\ref{eq:repair-score} remained the primary metric for
+validation and test.
+
+\paragraph{Inference.}
+We computed mean test-score differences across 32 matched splits and
+estimated 95\% confidence intervals with 10,000 bootstrap resamples of
+the paired differences. The planned tests used exact two-sided sign-flip
+tests with Holm correction within each comparison family. The intervals
+describe uncertainty within the benchmark task pool.
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+
+Mixed search achieved the highest mean repair score on both models.
+Rewrite-only stayed within one point of the handwritten baseline
+(Table~\ref{tab:results}). Repair scores give partial credit for fixing
+failing tests while preserving tests that already passed.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \caption{Mean held-out repair scores out of 100.}
+  \label{tab:results}
+  \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+    \toprule
+    Solver & Handwritten prompt & Rewrite-only search & Mixed search \\
+    \midrule
+    Qwen 1.5B & 51.32 & 51.91 & \textbf{54.79} \\
+    DeepSeek 1.3B & 42.44 & 41.67 & \textbf{48.57} \\
+    \bottomrule
+  \end{tabular*}
+\end{table}
+
+Compared with handwritten prompt selection, mixed search gained
+3.5 points on Qwen and 6.1 on DeepSeek. The corresponding
+95\% confidence intervals were 2.1 to 5.0 and 4.7 to 7.6 points.
+The share of tasks that passed every test rose by 3.6 percentage points
+on Qwen and 5.1 on DeepSeek.
+
+On Qwen, mixed search gained 2.5 points over giving the solver the
+repair task without a system prompt. We also compared with handwritten
+prompts chosen after seeing the test scores. Mixed search scored 0.3 points below the best fixed
+handwritten prompt on Qwen. On DeepSeek, it scored 4.9 points above
+the best handwritten prompt on each test split.
+
+\paragraph{Operator comparison.}
+On Qwen 1.5B, EDA, which proposes candidates from the full prompt
+population, gained 3.2 points over rewrite-only. Zero-order hyper-mutation,
+which generates a new editing instruction before revising a prompt,
+gained 2.7 points. Each scored within half a point of the full mix.
+First-order mutation and crossover showed no clear gains over rewriting.
+Crossover produced an exact copy of a parent in 38\% of proposals.
+Using the overall test pass rate to rank prompts during search also had
+no clear effect on the final repair scores.
+
+\paragraph{Transfer.}
+Prompts transferred from Qwen 1.5B improved on the task alone by 6.1 points
+on Qwen 3B and 6.3 on DeepSeek. Against the transferred handwritten prompt,
+the gains were 0.2 and 1.1 points, respectively. These figures average
+the mixed, EDA, and zero-order hyper-mutation searches. On DeepSeek,
+running mixed search for that model scored 6.2 points higher than reusing
+Qwen's mixed-search prompts.
+
+% =====================================================================
+\section{Impact}
+\label{sec:impact}
+
+Small coding models are appealing for teams that need models that are cheaper and faster to run.
+Teams can run them on their own hardware, which is useful for privacy reasons. 
+However, these models are also very sensitive to the wording of the system prompt. 
+On Qwen 1.5B, our four handwritten prompts differed by almost 4 points
+on the test set, and two of them even scored lower than giving the model
+no system prompt at all. The best handwritten prompt changed from model 
+to model, which makes choosing a prompt by hand unreliable. Our results 
+show that changing the system prompt is a simple way to improve these models. 
+It does not require retraining the model or accessing its weights, and once
+a good prompt is found there is no extra cost to use it on every query.
+Each search took roughly 20 to 47 minutes on the 1.5B model, which is a 
+one-time cost. \\\\In practice, coding assistants, like Anote's, can be improved by measuring
+prompts instead of choosing them by hand, and the approach works with whatever
+model the assistant already uses. Since prompts found for one model
+did not carry over well to others, whenever the assistant switches 
+to a new model, the search should be run again instead of reusing 
+an old prompt. Our results also highlight which parts of the search matter. 
+Asking a model to keep rewriting a prompt did not help, while operators that 
+bring new instructions into the population, such as EDA and zero-order
+hyper-mutation, produced nearly all of the gains.\\\\For developers, the main benefit is more bugs being fixed
+correctly. Mixed search raised the share of tasks where every test
+passed by 3.6 percentage points on Qwen 1.5B and 5.1 on DeepSeek 1.3B.
+Our repair score also gives no credit to a fix that breaks code that
+already worked, so the prompts we selected were rewarded for fixing bugs
+without causing new ones. Developers get these gains without changing
+anything about how they use an assistant, since the improvement lives
+entirely in the prompt.
+
+% =====================================================================
+\section{Conclusion and Next Steps}
+\label{sec:conclusion}
+
+We aimed to see whether evolutionary search could find system prompts that help
+small models repair code. Simply asking a model to continuously rewrite a prompt was
+not enough, as rewrite-only search stayed within one point of the handwritten baseline.
+However, mixed search using different mutation operators improved test scores on
+HumanEvalFix by 3.5 points on Qwen2.5-Coder-1.5B and by 6.1 points on DeepSeek-Coder-1.3B. 
+The gains came from operators that bring new content into the prompt
+population, not from reusing and rearranging existing text. We found that evolved prompts were
+specific to the model they were evolved on, so the search should be repeated for each model separately.\\\\Our study has clear limits. We used a single dataset, two small solver models, and one
+prompt-writing model. With
+32 splits, we can detect gains of about 2.5 points or larger, so smaller
+effects may have been missed. With additional time, some next steps are:
+\begin{itemize}
+  \item testing stronger or different prompt-writing models;
+  \item running more splits to detect smaller improvements;
+  \item designing and building feedback loops that learn from failures without overfitting to specific failures.
+\end{itemize}
+
+% =====================================================================
+% References. Numbered, in order of first citation. Add entries as needed.
+% (To switch to a .bib file: replace this block with
+%  \bibliographystyle{unsrt} and \bibliography{references}.)
+\begin{thebibliography}{99}
+
+\bibitem{chen2021codex}
+M.~Chen et~al.
+\newblock Evaluating large language models trained on code.
+\newblock \emph{arXiv preprint arXiv:2107.03374}, 2021.
+
+\bibitem{ren2020codebleu}
+S.~Ren et~al.
+\newblock CodeBLEU: a method for automatic evaluation of code synthesis.
+\newblock \emph{arXiv preprint arXiv:2009.10297}, 2020.
+
+\bibitem{muennighoff2024octopack}
+N.~Muennighoff et~al.
+\newblock OctoPack: Instruction tuning code large language models.
+\newblock In \emph{International Conference on Learning Representations}, 2024.
+\newblock \href{https://arxiv.org/abs/2308.07124}{arXiv:2308.07124}.
+
+\bibitem{hui2024qwen25coder}
+B.~Hui et~al.
+\newblock Qwen2.5-Coder technical report.
+\newblock \emph{arXiv preprint arXiv:2409.12186}, 2024.
+
+\bibitem{guo2024deepseekcoder}
+D.~Guo et~al.
+\newblock DeepSeek-Coder: When the large language model meets programming
+  -- the rise of code intelligence.
+\newblock \emph{arXiv preprint arXiv:2401.14196}, 2024.
+
+\bibitem{fernando2024promptbreeder}
+C.~Fernando, D.~Banarse, H.~Michalewski, S.~Osindero, and T.~Rockt\"aschel.
+\newblock Promptbreeder: Self-referential self-improvement via prompt evolution.
+\newblock In \emph{International Conference on Machine Learning}, 2024.
+\newblock \href{https://arxiv.org/abs/2309.16797}{arXiv:2309.16797}.
+
+\bibitem{agrawal2026gepa}
+L.~A. Agrawal et~al.
+\newblock GEPA: Reflective prompt evolution can outperform reinforcement learning.
+\newblock In \emph{International Conference on Learning Representations}, 2026.
+\newblock \href{https://arxiv.org/abs/2507.19457}{arXiv:2507.19457}.
+
+\bibitem{zhou2023ape}
+Y.~Zhou et~al.
+\newblock Large language models are human-level prompt engineers.
+\newblock In \emph{International Conference on Learning Representations}, 2023.
+\newblock \href{https://arxiv.org/abs/2211.01910}{arXiv:2211.01910}.
+
+\bibitem{yang2024opro}
+C.~Yang, X.~Wang, Y.~Lu, H.~Liu, Q.~V. Le, D.~Zhou, and X.~Chen.
+\newblock Large language models as optimizers.
+\newblock In \emph{International Conference on Learning Representations}, 2024.
+\newblock \href{https://arxiv.org/abs/2309.03409}{arXiv:2309.03409}.
+
+\bibitem{guo2024evoprompt}
+Q.~Guo et~al.
+\newblock Connecting large language models with evolutionary algorithms
+  yields powerful prompt optimizers.
+\newblock In \emph{International Conference on Learning Representations}, 2024.
+\newblock \href{https://arxiv.org/abs/2309.08532}{arXiv:2309.08532}.
+
+\end{thebibliography}
+
+\end{document}
